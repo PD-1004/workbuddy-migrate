@@ -109,6 +109,22 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         return result["pkg"]
 
+    def test_automation_selection(self):
+        def sessions():
+            return self.core["list_sessions"](str(self.sc), str(self.sw), "source-user")["sessions"]
+
+        self.assertEqual([s["is_background_automation"] for s in sessions()], [False, False])
+        with connect(self.sc / "workbuddy.db") as conn:
+            conn.execute("ALTER TABLE sessions ADD COLUMN is_background_automation INTEGER")
+            conn.execute("UPDATE sessions SET is_background_automation=1 WHERE id='session-b'")
+        rows = sessions()
+        ids = [s["id"] for s in rows if not s["is_background_automation"]]
+        self.assertEqual(ids, ["session-a"])
+        self.assertEqual([s["updated_at"] for s in rows], [100, 100])
+        pkg = self.pack(ids=ids)
+        with connect(pathlib.Path(self.core["pkg_cache_dir"](pkg)) / "workbuddy.db") as conn:
+            self.assertEqual(conn.execute("SELECT id FROM sessions").fetchall(), [("session-a",)])
+
     def apply(self, pkg):
         return self.core["apply_migrate"](pkg, self.env, target_uid="target-user")
 

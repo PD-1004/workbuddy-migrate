@@ -3,7 +3,7 @@ import json
 import re
 import urllib.request
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 RELEASE_BASE = "__RELEASE_BASE__"
 UPDATE_FEED = "__UPDATE_FEED__"
 # 仓库改过名：旧版 EXE 内嵌的仍是旧仓库名，线上 version.json 的 url 必须用旧名

@@ -86,7 +86,17 @@ def condition_span(code, line):
 
 def patch_core_function(code):
     patch = Patch(code)
-    if code.co_name == "_copy_tree":
+    if code.co_name == "list_sessions":
+        # Replace r.get("updated_at") or 0 with two values from the same snapshot.
+        keys = next(k for k in code.co_consts if isinstance(k, tuple) and k[-1:] == ("extra_bytes",))
+        assert len(keys) == 10 and keys[4] == "updated_at"
+        patch.replace(612, 626, [("LOAD_GLOBAL", "_session_meta"), ("LOAD_FAST", "r"),
+                                 ("CALL_FUNCTION", 1), ("UNPACK_SEQUENCE", 2)])
+        patch.replace(686, 688, [("BUILD_CONST_KEY_MAP", 11)])
+        patch.code = code.replace(co_consts=tuple(
+            keys[:5] + ("is_background_automation",) + keys[5:] if k == keys else k
+            for k in code.co_consts))
+    elif code.co_name == "_copy_tree":
         patch.replace(98, 132, [("LOAD_GLOBAL", "_same_content"), ("LOAD_FAST", "s"), ("LOAD_FAST", "d"), ("CALL_FUNCTION", 2)])
     elif code.co_name == "collect_source":
         patch.replace(290, 314, [("LOAD_GLOBAL", "_new_package_path"), ("LOAD_FAST", "dest_parent"), ("CALL_FUNCTION", 1), ("STORE_FAST", "pkg")])
@@ -306,6 +316,59 @@ def fix_layout(html):
     return html
 
 
+def fix_session_picker(html):
+    start = html.index("function toggleSession(")
+    end = html.index("function visibleSessions()", start)
+    html = html[:start] + """function filterAutomation(exclude){
+  PK.excludeAutomation = exclude;
+  PK.sessions = PK.allSessions.filter(function(s){
+    if(!exclude || !s.is_background_automation) return true;
+    delete PK.picked[s.id];
+    return false;
+  });
+  renderPick();
+}
+function toggleSession(id,row){
+  PK.picked[id] = !PK.picked[id];
+  row.classList.toggle("sel",PK.picked[id]);
+  updateSelection();
+}
+function setAllSessions(on){
+  PK.sessions.forEach(function(s){ PK.picked[s.id] = on; });
+  $("pick-body").querySelectorAll(".pitem").forEach(function(row){
+    row.classList.toggle("sel",on);
+  });
+  updateSelection();
+}
+function updateSelection(){
+  var n = pickedIds().length;
+  $("pick-count").textContent = "已选 "+n+" / "+PK.sessions.length+" 条";
+  $("pick-sum").textContent = "已选 "+n+" 条 · 约 "+hsize(pickedBytes());
+  syncPackBtn();
+}
+""" + html[end:]
+    for old, new in [
+        ('PK.uid = uid; PK.step = 2;', 'PK.uid = uid; PK.step = 2; PK.allSessions = PK.sessions = [];'),
+        ('PK.sessions = r.ok ? (r.sessions||[]) : [];', 'PK.allSessions = r.ok ? (r.sessions||[]) : [];'),
+        ('PK.sessions.forEach(function(s){ PK.picked[s.id] = true; });\n    renderPick();',
+         'PK.allSessions.forEach(function(s){ PK.picked[s.id] = true; });\n    filterAutomation(true);'),
+        ('var sel = pickedIds().length;', 'var autoCount = PK.allSessions.filter(function(s){return s.is_background_automation;}).length;'),
+        ("""'<span class="spacer">已选 '+sel+' / '+PK.sessions.length+' 条</span>'+""",
+         """(autoCount ? '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:13px"><input type="checkbox" style="width:auto;accent-color:var(--accent)" '+(PK.excludeAutomation?'checked':'')+' onchange="filterAutomation(this.checked)">排除自动化任务（'+autoCount+' 条）</label>' : '')+
+         '<span class="spacer" id="pick-count"></span>'+"""),
+        ("else if(!PK.sessions.length) h += PK.err", """else if(!PK.sessions.length && autoCount) h += '<div class="empty">已排除全部自动化会话，取消勾选即可查看。</div>';
+    else if(!PK.sessions.length) h += PK.err"""),
+        (r"toggleSession(\''+s.id+'\')", r"toggleSession(\''+s.id+'\',this)"),
+        ('''$("pick-sum").textContent = step2
+    ? ("已选 " + pickedIds().length + " 条 · 约 " + hsize(pickedBytes()))
+    : "";''', '''if(step2) return updateSelection();
+  $("pick-sum").textContent = "";'''),
+    ]:
+        assert html.count(old) == 1, old
+        html = html.replace(old, new, 1)
+    return html
+
+
 def transform(code, kind):
     constants = []
     for item in code.co_consts:
@@ -380,9 +443,9 @@ def rebuild_pyz(data, build_dir=BUILD):
     return bytes(output), changed + ["wb_fixes (added)", "wb_updates (added)", "wb_skills (added)"]
 
 
-def main(build_dir=BUILD, release_dir=RELEASE, worker_source=None):
+def main(build_dir=BUILD, release_dir=RELEASE, worker_source=None, original=None):
     assert sys.version_info[:2] == (3, 9), "Use Python 3.9 to match the original EXE"
-    original = next(ROOT.glob("*.exe"))
+    original = original or next(ROOT.glob("*.exe"))
     data = original.read_bytes()
     assert hashlib.sha256(data).hexdigest() == ORIGINAL_HASH, "Original EXE changed; do not apply offset patches"
     build_dir.mkdir(exist_ok=True)
@@ -413,6 +476,7 @@ def main(build_dir=BUILD, release_dir=RELEASE, worker_source=None):
             html = html.replace("补登记会话、搬产物本体、改写路径、补装技能。补缺与更新，执行前自动备份。", "补登记会话、更新源机较新的已有会话、搬产物本体、改写路径、补装技能。替换前自动备份。")
             html = guard_version_requests(fix_accounts_ui(html))
             html = fix_layout(html)
+            html = fix_session_picker(html)
             html = html.replace('<div class="wxwrap" id="wxwrap">', '<div class="header-actions"><button class="update-button" id="update-button" hidden onclick="checkUpdate(true)">更新</button><div class="wxwrap" id="wxwrap">', 1)
             html = html.replace('</header>', '</div></header>', 1)
             html = html.replace('</body>', (HERE / "update_ui.html").read_text(encoding="utf-8") + '\n</body>', 1)

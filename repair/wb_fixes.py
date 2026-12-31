@@ -510,7 +510,12 @@ def install_core(core):
                         "text": "所选账号在当前版本本机不存在（%s）。请先在 WorkBuddy 登录该账号，或重新选择账号。" % target_uid}
         return result
 
+    def session_meta(row):
+        # UNPACK_SEQUENCE pushes the last item first for BUILD_CONST_KEY_MAP.
+        return row.get("is_background_automation") == 1, row.get("updated_at") or 0
+
     core.update({
+        "_session_meta": session_meta,
         "pkg_cache_dir": pkg_cache_dir,
         "_snapshot_db": snapshot_db,
         "_read_sessions": read_sessions,
